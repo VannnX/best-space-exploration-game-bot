@@ -1,13 +1,15 @@
-// PETA BINTANG — shots.js
+// PETA BINTANG v2 — shots.js
 // One job: the screenshot scenes behind ?shot=cover|launch|scan|storm.
 // Each one plays the real rules forward from a fresh world for a fixed
 // number of steps, steered by a simple autopilot (thrust toward the next
 // planet, brake to stop, hold scan when in range), so the frame is what a
 // real game looks like and the same seed always gives the same frame.
-// Fuel is topped up between legs: a staged scene poses the ship, it does
-// not play a whole fuel budget.
+// Fuel is bought at the station between legs in a staged scene (a staged
+// scene poses the ship; it does not play a whole fuel budget), and the
+// cover keeps its discovery banner up by staging it at the end.
 
 import { SHIP, STEP } from './config.js';
+import { showBanner, flash } from './effects.js';
 import { steerToward } from './ship.js';
 import { SCREEN_PLAY, SCREEN_TITLE, makeWorld, resetWorld, stepWorld } from './world.js';
 
@@ -32,9 +34,7 @@ function flyTo(world, planet) {
  * while scanning: any drift away from the planet is cancelled with a
  * gentle counter-thrust (thrust and scan happen in the same step), and
  * if the ship has drifted out of range it steers back in first, then
- * resumes scanning. (The old version gated on `ship.scanning`, which is
- * only set during a step that already scans — so it never scanned at all
- * and every staged scene came out 0/6, 0 credits.)
+ * resumes scanning.
  */
 function scanFor(world, planet, seconds) {
   const steps = Math.round(seconds / STEP);
@@ -66,9 +66,24 @@ function scanFor(world, planet, seconds) {
   }
 }
 
-/** Top the tank up between staged legs (see the header note). */
+/**
+ * Buy fuel at the station between staged legs: the ship flies home, the
+ * station sells it a full tank, and the scene continues. A staged scene
+ * poses the ship; it does not play a whole fuel budget.
+ */
 function refuel(world) {
-  world.ship.fuel = SHIP.fuelMax;
+  const station = world.sector.station;
+  world.ship.x = station.x;
+  world.ship.y = station.y;
+  world.ship.vx = 0;
+  world.ship.vy = 0;
+  world.credits += 400; // the scene's purse: fuel is bought, not gifted
+  const steps = Math.round(2.2 / STEP);
+  for (let i = 0; i < steps; i += 1) {
+    stepWorld(world, { tx: 0, ty: 0, scan: false, click: null }, STEP);
+    if (world.ship.fuel >= world.ship.fuelMax) break;
+    if (world.over) break;
+  }
 }
 
 function planetByKey(world, key) {
@@ -91,7 +106,8 @@ export function stageShot(name, world) {
   }
 
   if (name === 'scan') {
-    // Mid-scan on Kala, ring two-thirds full, log still short.
+    // Mid-scan on Kala, ring two-thirds full, log still short. Kala is
+    // the scanner upgrade planet: charting it widens the scan ring.
     refuel(world);
     flyTo(world, planetByKey(world, 'kala'));
     scanFor(world, planetByKey(world, 'kala'), SHIP.scanTime * 0.65);
@@ -99,8 +115,9 @@ export function stageShot(name, world) {
   }
 
   if (name === 'storm') {
-    // Late game: five planets charted, racing to Rimba on a low tank
-    // with the storm front right behind the ship.
+    // Late game: five planets charted (Embun's storm shield among them),
+    // racing to Rimba on a low tank with the storm front right behind
+    // the ship. The shield ring is visible around the ship.
     for (const key of ['senja', 'kala', 'bara', 'purnama', 'embun']) {
       refuel(world);
       flyTo(world, planetByKey(world, key));
@@ -116,21 +133,24 @@ export function stageShot(name, world) {
     return SCREEN_PLAY;
   }
 
-  // Cover (default): three planets charted, mid-scan on Bara — the big
-  // orange gas giant reads instantly as a planet at contact-sheet size —
-  // the storm front just visible at the left edge of the frame, log full
-  // of finds. Charting Purnama first also lights the ruin log line.
-  for (const key of ['senja', 'kala', 'purnama']) {
+  // Cover (default): four planets charted, mid-scan on Embun — the far,
+  // violet ringed planet, worth the most — with the Rimba discovery
+  // banner still up, the storm front just visible at the left edge, the
+  // log full of finds and four upgrade chips in the HUD. The banner is
+  // restaged at the end so the frame catches it mid-flight.
+  for (const key of ['senja', 'kala', 'purnama', 'rimba']) {
     refuel(world);
     flyTo(world, planetByKey(world, key));
     scanFor(world, planetByKey(world, key), SHIP.scanTime + 0.2);
     if (world.over) break;
   }
   refuel(world);
-  flyTo(world, planetByKey(world, 'bara'));
-  scanFor(world, planetByKey(world, 'bara'), SHIP.scanTime * 0.55);
-  ship.fuel = 64;
+  flyTo(world, planetByKey(world, 'embun'));
+  scanFor(world, planetByKey(world, 'embun'), SHIP.scanTime * 0.55);
+  ship.fuel = 68;
   world.stormActive = true;
-  world.stormX = ship.x - 490;
+  world.stormX = ship.x - 700;
+  showBanner(world.effects, 'RIMBA TERPETAKAN', '+210 kredit — Mesin Dorong: dorong +25%', 2.8);
+  flash(world.effects, 0.25);
   return SCREEN_PLAY;
 }

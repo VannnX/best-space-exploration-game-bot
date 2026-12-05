@@ -1,4 +1,4 @@
-// PETA BINTANG — main.ts (Node 22, standard library only)
+// PETA BINTANG v2 — main.ts (Node 22, standard library only)
 // The program hands the game in: it copies game/ and screenshots/ from
 // beside this file to /output and writes /output/dossier.json with the
 // vendored make.fun library, as the starter's main.ts does — with one

@@ -1,4 +1,4 @@
-// PETA BINTANG — main.js
+// PETA BINTANG v2 — main.js
 // One job: run the game — the loop, the screens, the shot scenes and the
 // self-test. It wires input, world, audio and render together.
 
@@ -7,6 +7,7 @@ import { makeAudio } from './audio.js';
 import { makeInput, scanHeld, thrustFromKeys } from './input.js';
 import { followShip, makeCamera, render } from './render.js';
 import { stageShot } from './shots.js';
+import { burnRate, scanReach, scoopSpeed, thrustPower } from './upgrades.js';
 import {
   SCREEN_LOSE_FUEL,
   SCREEN_LOSE_STORM,
@@ -14,6 +15,7 @@ import {
   SCREEN_TITLE,
   SCREEN_WIN,
   makeWorld,
+  planetPayout,
   resetWorld,
   stepWorld,
 } from './world.js';
@@ -87,9 +89,9 @@ function stepPlay(dt) {
     click: input.click,
   }, dt);
   input.click = null; // consumed
-  if (event === 'discovery') audio.discovery();
-  else if (event === 'ruin') audio.ruin();
-  else if (event === 'lane') audio.discovery();
+  if (event === 'upgrade') { audio.discovery(); audio.upgrade(); }
+  else if (event === 'discovery' || event === 'lane') audio.discovery();
+  else if (event === 'shield') audio.shieldBreak();
   else if (event === 'win') audio.win();
   else if (event === 'lose-fuel' || event === 'lose-storm') audio.lose();
   if (event) lastEvent = event;
@@ -158,12 +160,31 @@ if (shotName) {
 
 /**
  * Self-test: thrust moves the ship and burns fuel; scanning charts a
- * planet; the storm advances; win and lose paths trigger. Runs the real
- * stepWorld with scripted inputs, no DOM timing involved.
+ * planet, pays credits and grants its upgrade; refuel at the station
+ * costs credits while the Bara scoop is free; the shield absorbs one
+ * storm catch; the storm advances; win and lose paths trigger. Runs the
+ * real stepWorld with scripted inputs, no DOM timing involved.
  */
 function runSelfTest() {
   const results = [];
   const check = (name, ok, detail) => results.push({ name, ok, detail: detail || '' });
+
+  /** Teleport to `planet` and hold scan until it is charted. */
+  function chartPlanet(w, planet) {
+    w.ship.x = planet.x + planet.size + 40;
+    w.ship.y = planet.y;
+    w.ship.vx = 0;
+    w.ship.vy = 0;
+    w.ship.fuel = w.ship.fuelMax;
+    for (let i = 0; i < 60 * 4; i += 1) {
+      stepWorld(w, { tx: 0, ty: 0, scan: true, click: null }, STEP);
+      if (planet.charted) break;
+    }
+    return planet.charted;
+  }
+  function planetByKey(w, key) {
+    return w.sector.planets.find((p) => p.key === key);
+  }
 
   // 1. Thrust moves the ship and burns fuel.
   {
@@ -175,33 +196,65 @@ function runSelfTest() {
     check('thrust-moves', w.ship.x > x0 + 50, `dx=${(w.ship.x - x0).toFixed(0)}`);
     check('thrust-burns-fuel', w.ship.fuel < f0, `fuel ${f0} -> ${w.ship.fuel.toFixed(1)}`);
   }
-  // 2. Scanning charts a planet and pays credits.
+  // 2. Scanning charts a planet, pays credits and sets the banner.
   {
     const w = makeWorld(1);
     w.screen = SCREEN_PLAY;
-    const planet = w.sector.planets[0];
-    w.ship.x = planet.x + planet.size + 40;
-    w.ship.y = planet.y;
-    w.ship.vx = 0;
-    w.ship.vy = 0;
-    for (let i = 0; i < 60 * 4; i += 1) {
-      stepWorld(w, { tx: 0, ty: 0, scan: true, click: null }, STEP);
-      if (planet.charted) break;
-    }
+    const planet = planetByKey(w, 'senja');
+    chartPlanet(w, planet);
     check('scan-charts-planet', planet.charted === true, `charted=${planet.charted}`);
     check('scan-pays-credits', w.credits > 0, `credits=${w.credits}`);
+    check('banner-on-discovery', w.effects.banner !== null, `banner=${w.effects.banner ? w.effects.banner.title : 'none'}`);
   }
-  // 3. Refuel at the station.
+  // 3. Every planet grants its own upgrade.
+  {
+    const w = makeWorld(1);
+    w.screen = SCREEN_PLAY;
+    chartPlanet(w, planetByKey(w, 'senja'));
+    check('senja-grants-tank', w.ship.fuelMax === 140, `fuelMax=${w.ship.fuelMax}`);
+    chartPlanet(w, planetByKey(w, 'kala'));
+    check('kala-grants-scanner', scanReach(w.ship) === 210, `scanRange=${scanReach(w.ship)}`);
+    chartPlanet(w, planetByKey(w, 'bara'));
+    check('bara-grants-scoop', scoopSpeed(w.ship) === 30, `scoopRate=${scoopSpeed(w.ship)}`);
+    chartPlanet(w, planetByKey(w, 'purnama'));
+    check('purnama-grants-drive', burnRate(w.ship) < 5.5, `burn=${burnRate(w.ship).toFixed(2)}`);
+    chartPlanet(w, planetByKey(w, 'embun'));
+    check('embun-grants-shield', w.ship.shield === 1, `shield=${w.ship.shield}`);
+    chartPlanet(w, planetByKey(w, 'rimba'));
+    check('rimba-grants-thrust', thrustPower(w.ship) === 375, `thrust=${thrustPower(w.ship)}`);
+  }
+  // 4. Refuel at the station costs credits; the Bara scoop is free.
   {
     const w = makeWorld(1);
     w.screen = SCREEN_PLAY;
     w.ship.fuel = 10;
+    w.credits = 200;
     w.ship.x = w.sector.station.x;
     w.ship.y = w.sector.station.y;
     for (let i = 0; i < 60; i += 1) stepWorld(w, { tx: 0, ty: 0, scan: false, click: null }, STEP);
-    check('station-refuels', w.ship.fuel > 40, `fuel=${w.ship.fuel.toFixed(1)}`);
+    check('station-refuel-costs-credits', w.ship.fuel > 40 && w.credits < 200, `fuel=${w.ship.fuel.toFixed(1)} credits=${w.credits}`);
   }
-  // 4. The storm advances after its grace and catches a still ship.
+  {
+    const w = makeWorld(1);
+    w.screen = SCREEN_PLAY;
+    const bara = planetByKey(w, 'bara');
+    w.ship.fuel = 10;
+    w.credits = 100;
+    w.ship.x = bara.x + bara.size + 40;
+    w.ship.y = bara.y;
+    for (let i = 0; i < 60; i += 1) stepWorld(w, { tx: 0, ty: 0, scan: false, click: null }, STEP);
+    check('scoop-is-free', w.ship.fuel > 20 && w.credits === 100, `fuel=${w.ship.fuel.toFixed(1)} credits=${w.credits}`);
+  }
+  // 5. The shield absorbs one storm catch; without it the storm wins.
+  {
+    const w = makeWorld(1);
+    w.screen = SCREEN_PLAY;
+    w.ship.shield = 1;
+    w.stormActive = true;
+    w.stormX = w.ship.x + 100;
+    const event = stepWorld(w, { tx: 0, ty: 0, scan: false, click: null }, STEP);
+    check('shield-absorbs-storm', event === 'shield' && w.ship.shield === 0 && !w.over, `event=${event} shield=${w.ship.shield} over=${w.over}`);
+  }
   {
     const w = makeWorld(1);
     w.screen = SCREEN_PLAY;
@@ -211,25 +264,22 @@ function runSelfTest() {
     }
     check('storm-catches-idle-ship', w.screen === SCREEN_LOSE_STORM, `screen=${w.screen}`);
   }
-  // 5. Charting every planet wins.
+  // 6. The payout grows with distance: Embun pays more than Senja.
+  {
+    const w = makeWorld(1);
+    check('value-ladder', planetPayout(planetByKey(w, 'embun')) > planetPayout(planetByKey(w, 'senja')), `embun=${planetPayout(planetByKey(w, 'embun'))} senja=${planetPayout(planetByKey(w, 'senja'))}`);
+  }
+  // 7. Charting every planet wins.
   {
     const w = makeWorld(1);
     w.screen = SCREEN_PLAY;
     for (const planet of w.sector.planets) {
-      w.ship.x = planet.x + planet.size + 40;
-      w.ship.y = planet.y;
-      w.ship.vx = 0;
-      w.ship.vy = 0;
-      w.ship.fuel = 100;
-      for (let i = 0; i < 60 * 4; i += 1) {
-        stepWorld(w, { tx: 0, ty: 0, scan: true, click: null }, STEP);
-        if (planet.charted) break;
-      }
+      chartPlanet(w, planet);
       if (w.over) break;
     }
     check('chart-all-wins', w.screen === SCREEN_WIN, `screen=${w.screen} charted=${w.charted}`);
   }
-  // 6. The staged shots are deterministic: same seed, same ship spot.
+  // 8. The staged shots are deterministic: same seed, same ship spot.
   {
     const a = makeWorld(1);
     const b = makeWorld(1);
@@ -239,7 +289,7 @@ function runSelfTest() {
       && a.charted === b.charted && a.credits === b.credits;
     check('shots-deterministic', same, `ship=(${a.ship.x.toFixed(1)},${a.ship.y.toFixed(1)}) charted=${a.charted} credits=${a.credits}`);
   }
-  // 7. Every shot scene stages without ending the game early.
+  // 9. Every shot scene stages without ending the game early.
   {
     const names = ['cover', 'launch', 'scan', 'storm'];
     const ok = names.every((name) => {

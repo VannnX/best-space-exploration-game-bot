@@ -1,10 +1,15 @@
-// PETA BINTANG — world.js
+// PETA BINTANG v2 — world.js
 // One job: the world state — one fixed step of everything (ship, scanning,
-// refuel, storm, discoveries) and the win / lose conditions.
+// paid refuel, free scoop, storm, discoveries and upgrades) and the win /
+// lose conditions. Fuel is a decision here: the station sells fuel for
+// credits, the gas giant gives it free but slowly, and every charted
+// planet pays an upgrade that changes the next move.
 
 import { ANOMALY_VALUE, ECONOMY, SHIP, STORM } from './config.js';
+import { discoveryBurst, flash, scanPulse, shake, showBanner, stepEffects, makeEffects, exhaustBurst } from './effects.js';
 import { buildSector, nearestAnomaly, nearestPlanet } from './sector.js';
 import { caughtByStorm, makeShip, stepShip, steerToward } from './ship.js';
+import { UPGRADES, applyUpgrade, scanReach, scoopSpeed } from './upgrades.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
@@ -19,6 +24,7 @@ export function makeWorld(seed) {
     seed,
     sector,
     ship: makeShip(sector.station.x, sector.station.y + 90),
+    effects: makeEffects(),
     time: 0,
     stormX: STORM.startX,
     stormActive: false,
@@ -31,6 +37,7 @@ export function makeWorld(seed) {
     over: false,
     winTime: 0,
     scanBeep: 0, // counts up while scanning, for the audio tick
+    refuelNote: '', // HUD hint while docked or scooping
   };
 }
 
@@ -63,11 +70,35 @@ export function planetStormed(world, planet) {
   return planet.x < world.stormX;
 }
 
+/** The payout for charting `planet`: base plus its distance value. */
+export function planetPayout(planet) {
+  return ECONOMY.planetBase + planet.value;
+}
+
+/**
+ * Buy fuel at the station: `want` units cost credits; the tank fills by
+ * as much as the credits cover. Returns the units actually bought.
+ */
+export function buyFuel(world, want) {
+  const ship = world.ship;
+  const room = ship.fuelMax - ship.fuel;
+  const affordable = Math.floor(world.credits / SHIP.refuelPrice);
+  const bought = Math.max(0, Math.min(want, room, affordable));
+  if (bought > 0) {
+    ship.fuel += bought;
+    // Credits are a float under the hood (a step buys a fraction of a
+    // unit); the HUD rounds them for display, so the price is exact.
+    world.credits -= bought * SHIP.refuelPrice;
+  }
+  return bought;
+}
+
 /**
  * One fixed step of the world. `input` is {tx, ty, scan, click} where tx/ty
  * is the thrust direction, scan is whether the scan key is held, and click
  * is a world-space {x, y} nav target (or null). Returns an event string:
- * 'discovery' | 'ruin' | 'lane' | 'win' | 'lose-fuel' | 'lose-storm' | ''.
+ * 'discovery' | 'upgrade' | 'lane' | 'shield' | 'win' | 'lose-fuel' |
+ * 'lose-storm' | ''.
  */
 export function stepWorld(world, input, dt) {
   if (world.screen !== SCREEN_PLAY || world.paused || world.over) return '';
@@ -95,46 +126,77 @@ export function stepWorld(world, input, dt) {
   const b = world.sector.anomalies[1];
   ship.inLane = world.sector.slipLaneRevealed && nearLane(ship, a, b, 70);
 
-  stepShip(ship, thrust, dt);
+  const wasThrusting = stepShip(ship, thrust, dt);
 
-  // Refuel at the home station or by scooping the gas giant.
+  // Engine exhaust + a small shake while the engine burns, so thrust is
+  // visible and felt rather than just a number changing.
+  if (wasThrusting) {
+    const backX = ship.x - Math.sin(ship.angle) * SHIP.radius;
+    const backY = ship.y + Math.cos(ship.angle) * SHIP.radius;
+    exhaustBurst(world.effects, backX, backY, ship.angle, 2);
+    shake(world.effects, 1.6, 0.12);
+  }
+
+  // Refuel: the station SELLS fuel (credits per unit); the gas giant
+  // Bara gives it free but slowly. The HUD hint says which is in reach.
   const bara = world.sector.planets.find((p) => p.gasGiant);
   const nearStation = Math.hypot(ship.x - world.sector.station.x, ship.y - world.sector.station.y) < SHIP.dockRange;
   const nearGiant = bara && Math.hypot(ship.x - bara.x, ship.y - bara.y) < bara.size + SHIP.scoopRange;
-  if (nearStation) ship.fuel = Math.min(SHIP.fuelMax, ship.fuel + SHIP.dockRate * dt);
-  else if (nearGiant) ship.fuel = Math.min(SHIP.fuelMax, ship.fuel + SHIP.scoopRate * dt);
+  world.refuelNote = '';
+  if (nearStation && ship.fuel < ship.fuelMax) {
+    const bought = buyFuel(world, SHIP.dockRate * dt);
+    world.refuelNote = world.credits > 0
+      ? `PELABUHAN: ISI ${SHIP.refuelPrice} KR / BBM`
+      : 'PELABUHAN: KREDIT HABIS — ISI DITAHAN';
+    if (bought <= 0 && world.credits <= 0) world.refuelNote = 'PELABUHAN: KREDIT HABIS — ISI DITAHAN';
+  } else if (nearGiant) {
+    ship.fuel = Math.min(ship.fuelMax, ship.fuel + scoopSpeed(ship) * dt);
+    world.refuelNote = `BARA: SEDOT GRATIS ${scoopSpeed(ship)}/dtk`;
+  }
 
   // Scanning: hold the key near an uncharted planet that the storm has
   // not swallowed yet; near an anomaly to reveal a slip lane.
   let event = '';
-  const planet = nearestPlanet(world.sector, ship.x, ship.y, SHIP.scanRange);
-  const anomaly = !planet ? nearestAnomaly(world.sector, ship.x, ship.y, SHIP.scanRange) : null;
+  const reach = scanReach(ship);
+  const planet = nearestPlanet(world.sector, ship.x, ship.y, reach);
+  const anomaly = !planet ? nearestAnomaly(world.sector, ship.x, ship.y, reach) : null;
   ship.scanning = false;
   if (input.scan && planet && !planet.charted && !planetStormed(world, planet)) {
     ship.scanning = true;
     ship.scanTarget = planet;
     ship.scanProgress += dt / SHIP.scanTime;
     world.scanBeep += dt;
+    // A scan pulse answers every 0.45 s: a ring leaving the ship.
+    if (world.time - (world.effects.pulseAt || 0) >= 0.45) {
+      scanPulse(world.effects, ship.x, ship.y);
+      world.effects.pulseAt = world.time;
+    }
     if (ship.scanProgress >= 1) {
       planet.charted = true;
       planet.scanProgress = 1;
       ship.scanProgress = 0;
       world.charted += 1;
-      const payout = ECONOMY.planetBase + planet.value;
+      const payout = planetPayout(planet);
       world.credits += payout;
+      // The discovery: an upgrade that changes the next move.
+      const upgrade = applyUpgrade(ship, planet.upgrade);
+      const up = UPGRADES[planet.upgrade];
       addLog(world, `Memetakan ${planet.name}: ${planet.find} — +${payout} kredit.`);
-      if (planet.ruin) {
-        ship.driveEfficient = true;
-        addLog(world, 'Penggerak kuno aktif: bahan bakar 30% lebih hemat.');
-        event = 'ruin';
-      } else {
-        event = 'discovery';
-      }
+      addLog(world, up.log);
+      discoveryBurst(world.effects, planet.x, planet.y, planet.color, 26);
+      showBanner(world.effects, `${planet.name} TERPETAKAN`, `+${payout} kredit — ${upgrade.name}: ${upgrade.blurb}`, 2.8);
+      flash(world.effects, 0.3);
+      shake(world.effects, 4, 0.3);
+      event = 'upgrade';
     }
   } else if (input.scan && anomaly && !anomaly.scanned) {
     ship.scanning = true;
     ship.scanTarget = anomaly;
     ship.scanProgress += dt / (SHIP.scanTime * 0.7);
+    if (world.time - (world.effects.pulseAt || 0) >= 0.45) {
+      scanPulse(world.effects, ship.x, ship.y);
+      world.effects.pulseAt = world.time;
+    }
     if (ship.scanProgress >= 1) {
       anomaly.scanned = true;
       ship.scanProgress = 0;
@@ -143,6 +205,7 @@ export function stepWorld(world, input, dt) {
       if (world.sector.anomalies.every((n) => n.scanned)) {
         world.sector.slipLaneRevealed = true;
         addLog(world, 'Jalur slip terbuka di antara dua anomali — laju 3x lipat.');
+        showBanner(world.effects, 'JALUR SLIP TERBUKA', 'Anomali A + B — laju 3x lipat di antara keduanya', 2.4);
         event = 'lane';
       } else {
         event = 'discovery';
@@ -153,9 +216,12 @@ export function stepWorld(world, input, dt) {
     ship.scanTarget = null;
   }
 
-  // Win: every planet charted.
+  stepEffects(world.effects, dt, world.time);
+
+  // Win: every planet charted — checked before the storm and the fuel,
+  // so a last-planet chart wins even with the storm on the ship.
   if (world.charted >= world.totalPlanets) {
-    const bonus = Math.max(0, Math.round(360 - world.time) * ECONOMY.timeBonusPerSecond);
+    const bonus = Math.max(0, Math.round(ECONOMY.winTimeTarget - world.time) * ECONOMY.timeBonusPerSecond);
     world.credits += bonus;
     world.winTime = world.time;
     world.screen = SCREEN_WIN;
@@ -163,19 +229,32 @@ export function stepWorld(world, input, dt) {
     addLog(world, `Sektor terpetakan ${formatTime(world.time)} — bonus kecepatan +${bonus} kredit.`);
     return 'win';
   }
-  // Lose: out of fuel, or the storm catches the ship.
+
+  // The storm: the Embun shield absorbs one catch, then breaks.
+  if (caughtByStorm(ship, world.stormX)) {
+    if (ship.shield > 0) {
+      ship.shield -= 1;
+      ship.x = world.stormX + STORM.shieldPush;
+      ship.vx = Math.abs(ship.vx) + 120;
+      addLog(world, 'Perisai badai menahan badai — perisai hancur.');
+      showBanner(world.effects, 'PERISAI BADAI HANCUR', 'Badai tertahan sekali — perisai sudah tidak ada', 2.4);
+      flash(world.effects, 0.45);
+      shake(world.effects, 7, 0.5);
+      return 'shield';
+    }
+    world.screen = SCREEN_LOSE_STORM;
+    world.over = true;
+    addLog(world, 'Badai debu menelan SKV Cakra.');
+    return 'lose-storm';
+  }
+  // Lose: out of fuel.
   if (ship.fuel <= 0) {
     world.screen = SCREEN_LOSE_FUEL;
     world.over = true;
     addLog(world, 'Bahan bakar habis — SKV Cakra hanyut di kehampaan.');
     return 'lose-fuel';
   }
-  if (caughtByStorm(ship, world.stormX)) {
-    world.screen = SCREEN_LOSE_STORM;
-    world.over = true;
-    addLog(world, 'Badai debu menelan SKV Cakra.');
-    return 'lose-storm';
-  }
+
   return event;
 }
 

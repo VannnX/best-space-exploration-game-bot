@@ -1,13 +1,51 @@
-// PETA BINTANG — sector.js
-// One job: build the sector — the planets, the station, the anomalies and the
-// starfield — from a seed, so the same seed always builds the same map.
+// PETA BINTANG v2 — sector.js
+// One job: build the sector — the planets, the station, the anomalies and
+// the starfield — from a seed, so the same seed always builds the same map.
+// Each planet also gets its own terrain marks (craters, crystals, cloud
+// bands), placed by the seed, so planets read as places, not coloured discs.
 
 import { ANOMALIES, PLANETS, STATION, WORLD } from './config.js';
 import { makeRandom } from './random.js';
 
+/** Terrain marks for one planet, from the sector's random stream. */
+function terrainMarks(rng, terrain) {
+  if (terrain === 'craters') {
+    // Purnama: many craters of different sizes, plus one ruin spire.
+    const marks = Array.from({ length: 12 }, () => ({
+      angle: rng.range(0, Math.PI * 2),
+      dist: rng.range(0.1, 0.85),
+      size: rng.range(2, 7),
+    }));
+    marks.push({ angle: rng.range(0, Math.PI * 2), dist: 0.45, size: 9, spire: true });
+    return marks;
+  }
+  if (terrain === 'crystals') {
+    // Embun: crystal spikes pointing out of the surface.
+    return Array.from({ length: 7 }, () => ({
+      angle: rng.range(0, Math.PI * 2),
+      dist: rng.range(0.75, 0.95),
+      size: rng.range(8, 16),
+    }));
+  }
+  if (terrain === 'canopy') {
+    // Rimba: dark canopy blobs with one glowing river.
+    return Array.from({ length: 6 }, () => ({
+      angle: rng.range(0, Math.PI * 2),
+      dist: rng.range(0.15, 0.75),
+      size: rng.range(6, 13),
+    }));
+  }
+  // bands / waves / storm: a few soft cloud marks.
+  return Array.from({ length: 5 }, () => ({
+    angle: rng.range(0, Math.PI * 2),
+    dist: rng.range(0.2, 0.8),
+    size: rng.range(3, 7),
+  }));
+}
+
 /**
- * Build a fresh sector for `seed`. Planet positions get a small seeded jitter
- * so the map feels placed, not gridded, while staying deterministic.
+ * Build a fresh sector for `seed`. Planet positions get a small seeded
+ * jitter so the map feels placed, not gridded, while staying deterministic.
  */
 export function buildSector(seed) {
   const rng = makeRandom(seed);
@@ -17,12 +55,7 @@ export function buildSector(seed) {
     y: def.y + rng.range(-70, 70),
     charted: false,
     scanProgress: 0,
-    // A few craters / surface marks, placed by the same seed.
-    marks: Array.from({ length: 7 }, () => ({
-      angle: rng.range(0, Math.PI * 2),
-      dist: rng.range(0.15, 0.8),
-      size: rng.range(2, 6),
-    })),
+    marks: terrainMarks(rng, def.terrain),
   }));
   const anomalies = ANOMALIES.map((def) => ({
     ...def,

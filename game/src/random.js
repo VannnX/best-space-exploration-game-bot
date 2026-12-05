@@ -1,4 +1,4 @@
-// PETA BINTANG — random.js
+// PETA BINTANG v2 — random.js
 // One job: a small seeded random generator so every run with the same seed
 // builds the same sector and the same screenshot scenes.
 

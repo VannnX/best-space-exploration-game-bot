@@ -1,4 +1,4 @@
-// PETA BINTANG — input.js
+// PETA BINTANG v2 — input.js
 // One job: read the keyboard and the mouse, and hand the game a clean
 // input state each frame. No game logic here.
 

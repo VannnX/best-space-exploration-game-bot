@@ -1,4 +1,4 @@
-// PETA BINTANG — audio.js
+// PETA BINTANG v2 — audio.js
 // One job: every sound the game makes, synthesized with WebAudio — no audio
 // files, no network. The context is created lazily on the first user
 // gesture and every call is safe when audio is unavailable or muted.
@@ -74,11 +74,15 @@ export function makeAudio() {
       tone(659, 0.16, 'sine', 0.16, 0.09);
       tone(784, 0.3, 'sine', 0.18, 0.18);
     },
-    /** The ruin: a deeper, stranger chord. */
-    ruin() {
-      tone(392, 0.25, 'triangle', 0.16);
-      tone(466, 0.25, 'triangle', 0.14, 0.1);
-      tone(587, 0.4, 'sine', 0.16, 0.2);
+    /** The upgrade sting: a bright two-note lift after the chime. */
+    upgrade() {
+      tone(880, 0.14, 'triangle', 0.14, 0.22);
+      tone(1175, 0.28, 'triangle', 0.14, 0.32);
+    },
+    /** The shield breaking: a dull thud that falls away. */
+    shieldBreak() {
+      tone(180, 0.35, 'sawtooth', 0.14, 0, 70);
+      tone(90, 0.5, 'triangle', 0.12, 0.1, 45);
     },
     /** A scan tick (called while the scan ring fills). */
     scanTick() {
